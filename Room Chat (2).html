@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Room Chat</title>
+<meta name="claude:search" content="A simple chat with room codes. Pick a nickname, enter any number or code, and chat with others who enter the same one. Speech bubbles with violet and pink gradients and a dark mode.">
+<style>
+:root{--bg:#f1efff;--card:#fff;--ink:#1d1740;--soft:#655f8a;--a:#5b3df5;--b:#c026a8;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#120f26;--card:#221d42;--ink:#efecff;--soft:#aaa4cf;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#120f26;--card:#221d42;--ink:#efecff;--soft:#aaa4cf;color-scheme:dark}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;display:flex;flex-direction:column;max-width:640px;margin:0 auto}
+header,#form{display:flex;gap:8px;align-items:center;padding:12px}
+header{background:linear-gradient(120deg,var(--a),var(--b));color:#fff;border-radius:0 0 24px 24px}
+h1{font-size:20px;margin:0;flex:1;overflow-wrap:anywhere}
+input{font:inherit;color:var(--ink);background:var(--card);border:2px solid transparent;border-radius:24px;padding:10px 15px;min-width:0}
+input:focus{outline:0;border-color:var(--b)}
+#name{width:40%}
+#text{flex:1}
+button{font:inherit;font-weight:700;border:0;border-radius:24px;padding:12px 18px;background:linear-gradient(120deg,var(--a),var(--b));color:#fff}
+button:active{transform:scale(.95)}
+#leave{background:#0004;padding:8px 14px}
+#join{display:flex;flex-direction:column;gap:12px;margin:auto 16px;padding:28px 20px;background:var(--card);border-radius:28px;box-shadow:0 16px 40px #5b3df533;text-align:center}
+#join h2{margin:0;font-size:28px}
+#join p{margin:0;color:var(--soft)}
+#join input{background:var(--bg);text-align:center;font-size:22px}
+#log{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+.m{align-self:flex-start;max-width:82%;background:var(--card);padding:9px 14px;border-radius:5px 20px 20px 20px;overflow-wrap:anywhere;white-space:pre-wrap}
+.m small{display:block;color:var(--soft);font-size:12px}
+.me{align-self:flex-end;background:linear-gradient(120deg,var(--a),var(--b));color:#fff;border-radius:20px 5px 20px 20px}
+.me small{color:#fff}
+#note{color:var(--soft);text-align:center;margin:auto}
+</style>
+</head>
+<body>
+<header><h1>Room Chat</h1><input id="name" maxlength="24" aria-label="Your nickname"><button id="leave" type="button" hidden>Leave</button></header>
+<form id="join"><h2>Start chatting</h2><p>Enter any number or code. Your friend enters the same one.</p><input id="code" maxlength="40" placeholder="For example 192.168.1.5" aria-label="Room code" autocomplete="off" required><button>Join room</button></form>
+<main id="log" aria-live="polite" hidden></main>
+<form id="form" hidden><input id="text" maxlength="500" placeholder="Message" aria-label="Message" autocomplete="off"><button id="send">Send</button></form>
+<script>
+const $=id=>document.getElementById(id);
+const animals=['Otter','Fox','Panda','Heron','Gecko','Lynx'];
+let name='';
+try{name=localStorage.getItem('name')||''}catch(e){}
+$('name').value=name||animals[Math.random()*animals.length|0]+' '+(Math.random()*90+10|0);
+$('name').onchange=()=>{try{localStorage.setItem('name',$('name').value)}catch(e){}};
+function note(t){let n=$('note');if(!n){n=document.createElement('p');n.id='note';$('log').append(n)}n.textContent=t}
+// connect once, as soon as the page opens
+const ready=(async()=>{
+  if(!window.claude)return{};
+  const [db,user]=await Promise.all([claude.use('db'),claude.use('user')]);
+  return{db,me:user?await user.id():null};
+})().catch(()=>({}));
+let room='',stop=null,msgs=new Map(),me=null;
+const cache={};
+function draw(){
+  const log=$('log');log.textContent='';
+  const list=[...msgs.values()].sort((a,b)=>a.t-b.t);
+  if(!list.length)note('No messages yet. Say hello.');
+  for(const m of list){
+    const el=document.createElement('div'),who=document.createElement('small');
+    const mine=m.mine||(me&&m.uid===me);
+    el.className='m'+(mine?' me':'');
+    who.textContent=String(m.name)+', '+new Date(m.t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})+(m.state?' · '+m.state:'');
+    el.append(who,String(m.text));log.append(el);
+  }
+  log.scrollTop=log.scrollHeight;
+}
+function show(inRoom){$('join').hidden=inRoom;$('log').hidden=$('form').hidden=$('leave').hidden=!inRoom}
+$('leave').onclick=()=>{if(stop)stop();stop=null;room='';document.querySelector('h1').textContent='Room Chat';show(false)};
+$('join').onsubmit=async e=>{
+  e.preventDefault();
+  const code=$('code').value.toLowerCase().replace(/[^a-z0-9.-]/g,'');
+  if(!/[a-z0-9]/.test(code))return;
+  const path=room='rooms/r-'+code+'/messages';
+  msgs=cache[path]||(cache[path]=new Map());
+  document.querySelector('h1').textContent='Room '+code;
+  show(true);draw();$('text').focus();
+  const c=await ready;
+  if(room!==path)return;
+  if(!c.db){note('Chat isn’t available here. Open the page while signed in.');return}
+  me=c.me;
+  if(stop)stop();
+  stop=c.db.collection(path).orderBy('t','desc').limit(100).onSnapshot(snap=>{
+    if(room!==path)return;
+    for(const d of snap.docs){const old=msgs.get(d.id);msgs.set(d.id,{...d.data(),state:old&&old.state==='sending'?'sending':''})}
+    draw();
+  },()=>note('Couldn’t load messages. Leave and join again.'));
+};
+$('form').onsubmit=async e=>{
+  e.preventDefault();
+  const text=$('text').value.trim();
+  if(!text||!room)return;
+  const path=room,list=msgs,t=Date.now(),id=t+'-'+Math.random().toString(36).slice(2,8);
+  const m={name:$('name').value.trim()||'Guest',text,t,mine:true,state:'sending'};
+  list.set(id,m);$('text').value='';draw();
+  try{
+    const c=await ready;
+    await c.db.doc(path+'/'+id).set({name:m.name,text,t,uid:c.me});
+    list.set(id,{...m,state:''});
+  }catch(err){list.set(id,{...m,state:'not sent'})}
+  if(room===path)draw();
+};
+</script>
+</body>
+</html>
